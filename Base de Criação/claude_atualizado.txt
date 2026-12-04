@@ -1,0 +1,100 @@
+# CLAUDE.md — Capitães de Areia (Godot 4.4+ / Mobile Renderer)
+
+Este repositório implementa **Capitães de Areia**, um jogo de mundo aberto em terceira pessoa ambientado na metrópole costeira brasileira fictícia de **Porto Dourado**, construído na **Godot 4.4+** com **Jolt Physics** integrado e travado no **renderizador Mobile**, garantindo desempenho estável (30–60 FPS) no **Poco X6 Pro** (Dimensity 8300-Ultra / Mali-G615) e no **Samsung Book** (Intel Core i5 + Iris Xe).
+
+---
+
+## 1. Visão do Jogo e Protagonistas
+
+* **Dupla jogável independente e cooperativa:**
+  * **Mateus "Maré" Vasconcelos:** foco em direção, fuga naval/asfalto, habilidade solo *Olho de Pista* e estilo inicial *Boxe de Pátio & Clinch*.
+  * **Camila "Faísca" Rocha:** foco em infiltração, engenharia social/CCTV, habilidade solo *Leitura Fria* e estilo inicial *Capoeira & Esquiva Ágil*.
+* **Sistema de Heat separado e conjunto:** Cada protagonista mantém seu próprio `CrimeSignatureResource` (rosto, roupa, arma, veículo, CCTV); ao atuarem juntos, o sinal `couple_compromised` vincula os alertas até que se separem.
+
+---
+
+## 2. Estrutura de Pastas (`res://`)
+
+Mantenha separação estrita por domínio. Nunca crie scripts monolíticos acima de 300 linhas ou misture lógica de mundo dentro de cenas de entidades.
+
+```text
+res://
+├── CLAUDE.md
+├── project.godot
+├── autoload/
+│   ├── world_bus.gd                  # EventBus global com sinais tipados
+│   └── game_state.gd                 # Estado persistente (Mateus/Camila, Heat, dinheiro)
+├── core/
+│   ├── streaming/
+│   │   ├── chunk_streamer.gd         # Streaming assíncrono em grade 3x3 (150x150 m)
+│   │   └── chunk_data.gd             # Resource com coordenadas (Vector2i) e cena
+│   ├── wanted/
+│   │   ├── wanted_heat_manager.gd    # 6 estrelas, 4 estados e 6 vetores de Heat
+│   │   └── crime_signature.gd        # Resource por protagonista
+│   └── combat/
+│       ├── melee_combat_component.gd # Combos, esquiva, bloqueio e desarme
+│       └── fight_style_resource.gd   # Resource (.tres) por estilo de luta
+├── world/
+│   ├── world_root.tscn               # Cena raiz (luz única, WorldEnvironment, streamer)
+│   ├── chunks/                       # Blocos chunk_X_Y.tscn (150x150 m)
+│   └── hlod/                         # Malhas simplificadas de bairro para distância
+├── entities/
+│   ├── player/                       # CharacterBody3D, AnimationTree e troca de dupla
+│   ├── vehicles/                     # vehicle_base.gd + vehicle_base.tscn + configs (.tres)
+│   └── npcs/                         # npc_ped.tscn + arquétipos (morro, orla, milícia)
+├── shaders/
+│   ├── water_surface.gdshader        # Ondas em SubViewport local + sedimentos
+│   └── wet_clothes.gdshader          # Lê uniform global water_line_y
+└── tests/
+    └── test_runner.gd                # Runner --headless com exit code real
+```
+
+---
+
+## 3. Convenções de Código e `WorldBus`
+
+* **Tipagem estática obrigatória:** Declare tipos em todas as variáveis, parâmetros e retornos (`var speed: float = 0.0`, `func apply_damage(amount: float) -> void:`).
+* **Comunicação desacoplada via `WorldBus`:** Chunks, veículos, NPCs e polícia **nunca** devem usar `get_node("/root/...")` para chamar métodos diretamente entre si. Emita e escute sinais tipados no autoload `WorldBus`:
+  * `crime_witnessed(crime_type: StringName, position: Vector3, signature: Resource)`
+  * `wanted_level_changed(character_id: StringName, new_stars: int, heat_state: int)`
+  * `couple_compromised(is_together: bool)`
+  * `fight_style_changed(character_id: StringName, style_id: StringName)`
+  * `rain_intensity_changed(intensity: float)`
+  * `chunk_entered(coord: Vector2i)`
+  * `player_entered_vehicle(vehicle: Node3D)` / `player_exited_vehicle()`
+* **Nomes:** Use `snake_case` para arquivos e variáveis, `PascalCase` para `class_name` e nós, e `SCREAMING_SNAKE_CASE` para constantes.
+
+---
+
+## 4. Direção de Arte e Regras do Renderizador Mobile
+
+* **Renderizador travado em `mobile`:** Proibido ativar `SDFGI`, `VoxelGI`, `SSIL` ou `VolumetricFog`. Use `LightmapGI` pré-assado nos prédios e apenas 1 `DirectionalLight3D` com sombras em cascata curtas.
+* **Calibração PBR (sem preto chapado nem branco estourado):**
+  * Albedo de superfícies não-metálicas deve permanecer entre `0.04` e `0.85`.
+  * Asfalto varia `Roughness` entre `0.45` e `0.88`; lataria usa `Metallic` `0.35–0.85` com `Clearcoat` leve; roupas molhadas descem `Roughness` para `0.18` abaixo de `water_line_y`.
+  * Use `TONE_MAPPER_ACES` e `Fog` exponencial (`fog_aerial_perspective = 0.65`) no `WorldEnvironment`.
+* **Escala métrica humana:** Adultos = `1,75 m`, portas = `2,10 m`, meio-fios = `0,15–0,18 m`, faixas de carro = `3,2–3,5 m`, câmera a ~`1,55 m` com FOV `65°–75°`.
+* **Orçamento de luzes, texturas e física:**
+  * Máximo de **4–6 luzes `OmniLight3D`** ativas ao redor do jogador (limite Mobile: 8 omni + 8 spot por malha). Postes distantes usam apenas `Emission`.
+  * Texturas de `512px` (props em atlas único) a `1024px` (fachadas e veículos).
+  * Veículos usam `RigidBody3D` com `CollisionShape3D` em caixa simples/chanfrada + 4 `RayCast3D`. Nunca use `trimesh` em entidades móveis.
+  * Active ragdoll (`PhysicalBoneSimulator3D`) e IA completa só rodam num raio de **35–50 m** do jogador; fora disso, use `Path3D` e `MultiMeshInstance3D`.
+  * Todo `chunk_X_Y.tscn` deve conter `OccluderInstance3D` e `VisibilityRange`; `ChunkStreamer` instancia no máximo **1 chunk por frame**.
+
+---
+
+## 5. Fluxo de Trabalho do Claude Code e Testes `--headless`
+
+Antes de dar qualquer tarefa como concluída, execute no terminal:
+
+1. **Reimportar recursos (obrigatório após criar ou alterar `.tscn`/`.tres`):**
+   ```bash
+   godot --headless --path . --import
+   ```
+2. **Rodar a suíte de testes headless:**
+   ```bash
+   godot --headless --path . --script res://tests/test_runner.gd
+   ```
+   *Regra crítica:* A Godot retorna código `0` mesmo quando ocorrem `SCRIPT ERROR` ou falhas de `assert()`. O `tests/test_runner.gd` (herdando de `SceneTree`) deve contar todas as falhas e chamar `quit(1)` se qualquer invariante falhar.
+3. **Verificação visual via MCP (quando disponível):**
+   Para alterações em shaders (`wet_clothes.gdshader`, `water_surface.gdshader`), iluminação, câmera ou animações de luta, execute a cena via servidor Godot MCP e inspecione o screenshot capturado antes de encerrar.
